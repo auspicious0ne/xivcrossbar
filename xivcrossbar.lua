@@ -263,6 +263,10 @@ function start_controller_wrappers()
 	end
 end
 
+-- How often and how long initialize() waits for the player and server to be available.
+local INITIALIZE_RETRY_DELAY_SECONDS = 2
+local INITIALIZE_MAX_RETRIES = 15
+
 -- Retry only if nothing initialized in the meantime (e.g. the login event).
 function retry_initialize()
     if not xivcrossbar.initialized then initialize() end
@@ -271,21 +275,21 @@ end
 -- initialize addon
 function initialize()
     local windower_player = windower.ffxi.get_player()
-    local info = windower.ffxi.get_info()
+    local game_info = windower.ffxi.get_info()
     -- Wait until the player and a known server are available. Reading the
     -- server too early can save crossbars under the wrong server folder.
-    local server_res = info and resources.servers[info.server]
-    if windower_player == nil or info == nil or not info.logged_in
-            or server_res == nil or server_res.en == nil then
-        -- Not ready yet (e.g. mid-login): try again shortly, up to 15 times.
+    local server_resource = game_info and resources.servers[game_info.server]
+    if windower_player == nil or game_info == nil or not game_info.logged_in
+            or server_resource == nil or server_resource.en == nil then
+        -- Not ready yet (e.g. mid-login): try again shortly.
         initialize_retries = (initialize_retries or 0) + 1
-        if initialize_retries <= 15 then
-            coroutine.schedule(retry_initialize, 2)
+        if initialize_retries <= INITIALIZE_MAX_RETRIES then
+            coroutine.schedule(retry_initialize, INITIALIZE_RETRY_DELAY_SECONDS)
         end
         return
     end
     initialize_retries = 0
-    local server = server_res.en
+    local server = server_resource.en
 
     if (settings.below1080) then
         y_adjust = 250
@@ -968,11 +972,12 @@ windower.register_event('addon command', function(command, ...)
     elseif command == 'n' or command == 'new' then
         new_environment_command(args)
     elseif #args > 0 and (command == 'sw' or command == 'switch') then
-        local to = kebab_casify(table.concat(args, ' '))
-        if is_valid_environment(to) then
-            set_active_environment(to)
+        local typed_set_name = table.concat(args, ' ')
+        local set_name = kebab_casify(typed_set_name)
+        if is_valid_environment(set_name) then
+            set_active_environment(set_name)
         else
-            print('XIVCROSSBAR: "' .. table.concat(args, ' ') .. '" is not a valid crossbar set.')
+            print('XIVCROSSBAR: "' .. typed_set_name .. '" is not a valid crossbar set.')
         end
     elseif command == 'remap' then
         remap()
@@ -1429,17 +1434,18 @@ windower.register_event('job change',function(main_job, main_job_level, sub_job,
     -- runs unconditionally. Everything below it depends on initialize().
     skillchains.job_change(main_job, main_job_level)
     if (not xivcrossbar.ready) then return end
-    local main_res = resources.jobs[main_job]
-    if (main_res == nil) then return end
-    local sub_res = sub_job and resources.jobs[sub_job]
-    local sub_ens = (sub_res ~= nil and sub_job ~= 0) and sub_res.ens or 'NOSUB'
-    player:update_jobs(main_res.ens, sub_ens)
+    local main_job_resource = resources.jobs[main_job]
+    if (main_job_resource == nil) then return end
+    local sub_job_resource = sub_job and resources.jobs[sub_job]
+    local has_sub_job = sub_job_resource ~= nil and sub_job ~= 0
+    local sub_job_abbreviation = has_sub_job and sub_job_resource.ens or 'NOSUB'
+    player:update_jobs(main_job_resource.ens, sub_job_abbreviation)
 
     -- Clear any pet / temporary set switches that belonged to the old job.
     no_pet_environment = nil
     player.temp_switch_previous_env = nil
     player.pending_env_switch = nil
-    consumables.is_ninja_main = (main_res.ens == 'NIN')
+    consumables.is_ninja_main = (main_job_resource.ens == 'NIN')
 
     -- Load the NEW job's crossbars first, then pick a default set from them.
     -- (Previously the default was chosen from the old job's crossbars, which

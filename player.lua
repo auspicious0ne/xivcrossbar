@@ -66,17 +66,20 @@ function player:get_id()
     return self.id
 end
 
+local BLU_JOB_ID = 16
+local EMPTY_BLU_SPELL_SLOT = 512 -- spell ID the game reports for an unset blue magic slot
+
 -- Turns a BLU set-spell ID list into lowercase spell names, skipping empty
--- slots (512) and any ID the resources don't know (can happen mid job change).
+-- slots and any ID the resources don't know (can happen mid job change).
 local function blu_spell_names(job_data)
-    local names = T()
-    if (job_data == nil or job_data.spells == nil) then return names end
-    for _, id in pairs(job_data.spells) do
-        if (id ~= 512 and res.spells[id] ~= nil) then
-            names:append(res.spells[id].english:lower())
+    local spell_names = T()
+    if (job_data == nil or job_data.spells == nil) then return spell_names end
+    for _, spell_id in pairs(job_data.spells) do
+        if (spell_id ~= EMPTY_BLU_SPELL_SLOT and res.spells[spell_id] ~= nil) then
+            spell_names:append(res.spells[spell_id].english:lower())
         end
     end
-    return names
+    return spell_names
 end
 
 -- Updates the set of spells the player can currently cast. Does not take
@@ -87,12 +90,12 @@ function player:update_current_spells()
     if (windower_player == nil) then return end
 
     local mainJobSpellList = T()
-    if windower_player.main_job_id == 16 then
+    if windower_player.main_job_id == BLU_JOB_ID then
         mainJobSpellList = blu_spell_names(windower.ffxi.get_mjob_data())
     end
 
     local subJobSpellList = T()
-    if windower_player.sub_job_id == 16 then
+    if windower_player.sub_job_id == BLU_JOB_ID then
         subJobSpellList = blu_spell_names(windower.ffxi.get_sjob_data())
     end
 
