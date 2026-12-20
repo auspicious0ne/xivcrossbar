@@ -339,7 +339,6 @@ The bulk of these can be done by editing the XMLs files manually as well, if you
 | `remap` | Rerun gamepad setup |
 | `regenerate` | Rebuild cached resource files |
 | `click` | Toggle clickable slots on/off |
-| `click debug` | Print mouse/slot hit-test info to chat |
 | `help` | Show full help menu (alias: `?`) |
 
 ### Identifiers

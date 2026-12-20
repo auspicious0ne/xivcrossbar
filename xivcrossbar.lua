@@ -354,29 +354,34 @@ end
 -- Toggle with //xb click (on by default).
 -----------------------------
 local click_slots_enabled = true
-local click_pressed = nil -- {h, i} of the slot under the mouse at press
+local pressed_slot = nil -- {hotbar = ..., slot_index = ...} under the mouse at button down
 
-local click_debug = false -- //xb click debug
+local SLOT_SIZE = 40 -- slot icons are drawn 40x40
+local SLOTS_PER_HOTBAR = 8
+local MOUSE_LEFT_BUTTON_DOWN = 1
+local MOUSE_LEFT_BUTTON_UP = 2
 
 -- Bars that are drawn right now: the held trigger bar, else bars 1 and 2
 -- (same rule ui:load_player_hotbar uses).
-local function visible_bars()
-    local ab = gamepad_state.active_bar or 0
-    if (ab >= 3) then return {ab} end
+local function visible_hotbars()
+    local active_bar = gamepad_state.active_bar or 0
+    if (active_bar >= 3) then return {active_bar} end
     return {1, 2}
 end
 
 -- Hit-test by slot geometry. The image objects can't be used for this:
 -- ui.lua creates them all from one shared settings table, so their
 -- pos()/visible() report whatever was set last on ANY icon.
-local function slot_at_raw(x, y)
+local function find_slot_at_position(mouse_x, mouse_y)
     if (ui.hotbars == nil) then return nil end
-    for _, h in ipairs(visible_bars()) do
-        for i = 1, 8 do
-            local sx = ui:get_slot_x(h, i)
-            local sy = ui:get_slot_y(h, i)
-            if (x >= sx and x <= sx + 40 and y >= sy and y <= sy + 40) then
-                return h, i
+    for _, hotbar in ipairs(visible_hotbars()) do
+        for slot_index = 1, SLOTS_PER_HOTBAR do
+            local slot_x = ui:get_slot_x(hotbar, slot_index)
+            local slot_y = ui:get_slot_y(hotbar, slot_index)
+            local is_inside_x = mouse_x >= slot_x and mouse_x <= slot_x + SLOT_SIZE
+            local is_inside_y = mouse_y >= slot_y and mouse_y <= slot_y + SLOT_SIZE
+            if (is_inside_x and is_inside_y) then
+                return hotbar, slot_index
             end
         end
     end
@@ -384,59 +389,34 @@ local function slot_at_raw(x, y)
 end
 
 -- Mouse coordinates come in UI space (checked at 5120x1440 with UI scale 1.5),
--- same as the slot positions. Try that first, then the real-pixel conversion.
-local function slot_at(x, y)
-    local ws = windower.get_windower_settings()
-    local h, i = slot_at_raw(x, y)
-    local sx, sy = x, y
-    if (h == nil and ws.x_res and ws.ui_x_res and ws.x_res > 0 and ws.y_res > 0) then
-        sx = x * ws.ui_x_res / ws.x_res
-        sy = y * ws.ui_y_res / ws.y_res
-        h, i = slot_at_raw(sx, sy)
+-- same as the slot positions. Try that first, then convert from real pixels.
+local function find_slot_under_mouse(mouse_x, mouse_y)
+    local hotbar, slot_index = find_slot_at_position(mouse_x, mouse_y)
+    if (hotbar ~= nil) then return hotbar, slot_index end
+
+    local windower_settings = windower.get_windower_settings()
+    local can_convert = windower_settings.x_res and windower_settings.ui_x_res
+        and windower_settings.x_res > 0 and windower_settings.y_res > 0
+    if (can_convert) then
+        local ui_x = mouse_x * windower_settings.ui_x_res / windower_settings.x_res
+        local ui_y = mouse_y * windower_settings.ui_y_res / windower_settings.y_res
+        return find_slot_at_position(ui_x, ui_y)
     end
-    if (click_debug) then
-        local minx, miny, maxx, maxy = 99999, 99999, -1, -1
-        local best, bestd, bx, by = nil, nil, 0, 0
-        for _, hh in ipairs(visible_bars()) do
-            for ii = 1, 8 do
-                local px, py = ui:get_slot_x(hh, ii), ui:get_slot_y(hh, ii)
-                if px < minx then minx = px end
-                if py < miny then miny = py end
-                if px + 40 > maxx then maxx = px + 40 end
-                if py + 40 > maxy then maxy = py + 40 end
-                local d = (px + 20 - x) ^ 2 + (py + 20 - y) ^ 2
-                if (bestd == nil or d < bestd) then bestd, best, bx, by = d, hh .. '/' .. ii, px, py end
-            end
-        end
-        local name = ''
-        if (best) then
-            local hh, ii = best:match('(%d+)/(%d+)')
-            local bar = ui.hotbars[tonumber(hh)]
-            if (bar and bar.slot_text and bar.slot_text[tonumber(ii)]) then name = bar.slot_text[tonumber(ii)]:text() or '' end
-        end
-        windower.add_to_chat(207, string.format('[XIVCrossbar] click %d,%d | res %sx%s ui %sx%s | slots span %d,%d to %d,%d | nearest %s "%s" at %d,%d | hit %s/%s | active_bar %s',
-            x, y, tostring(ws.x_res), tostring(ws.y_res), tostring(ws.ui_x_res), tostring(ws.ui_y_res),
-            minx, miny, maxx, maxy, tostring(best), name, bx, by, tostring(h), tostring(i), tostring(gamepad_state.active_bar)))
-    end
-    return h, i
+    return nil
 end
 
-local function fire_slot(h, i)
-    local previous = player.hotbar_settings.active_hotbar
-    player.hotbar_settings.active_hotbar = h
-    local ok, err = pcall(trigger_action, i)
-    player.hotbar_settings.active_hotbar = previous
-    if (not ok) then
-        windower.add_to_chat(123, '[XIVCrossbar] Click failed: ' .. tostring(err))
+-- Fires the slot on the given hotbar, then restores the hotbar that was active.
+local function fire_slot(hotbar, slot_index)
+    local previous_hotbar = player.hotbar_settings.active_hotbar
+    player.hotbar_settings.active_hotbar = hotbar
+    local succeeded, error_message = pcall(trigger_action, slot_index)
+    player.hotbar_settings.active_hotbar = previous_hotbar
+    if (not succeeded) then
+        windower.add_to_chat(123, '[XIVCrossbar] Click failed: ' .. tostring(error_message))
     end
 end
 
-xb_click_mouse_handler = function(type, x, y, delta, blocked)
-    if (click_debug and type ~= 0) then
-        windower.add_to_chat(207, string.format('[XIVCrossbar] mouse type %s at %s,%s | blocked %s ready %s hidden %s binder_hidden %s',
-            tostring(type), tostring(x), tostring(y), tostring(blocked), tostring(xivcrossbar.ready), tostring(xivcrossbar.hide_hotbars),
-            tostring(action_binder and action_binder.is_hidden)))
-    end
+xb_click_mouse_handler = function(event_type, mouse_x, mouse_y, delta, blocked)
     if (blocked or not click_slots_enabled or not xivcrossbar.ready or xivcrossbar.hide_hotbars) then
         return
     end
@@ -445,29 +425,25 @@ xb_click_mouse_handler = function(type, x, y, delta, blocked)
         return
     end
 
-    if (type == 1) then -- left button down
-        local h, i = slot_at(x, y)
-        if (h ~= nil) then
-            click_pressed = {h, i}
+    if (event_type == MOUSE_LEFT_BUTTON_DOWN) then
+        local hotbar, slot_index = find_slot_under_mouse(mouse_x, mouse_y)
+        if (hotbar ~= nil) then
+            pressed_slot = {hotbar = hotbar, slot_index = slot_index}
             return true
         end
-        click_pressed = nil
-    elseif (type == 2) then -- left button up
-        if (click_pressed ~= nil) then
-            local h, i = slot_at(x, y)
-            local pressed = click_pressed
-            click_pressed = nil
-            if (h == pressed[1] and i == pressed[2]) then
-                fire_slot(h, i)
+        pressed_slot = nil
+    elseif (event_type == MOUSE_LEFT_BUTTON_UP) then
+        if (pressed_slot ~= nil) then
+            -- Only fire if the button is released over the same slot it was pressed on.
+            local hotbar, slot_index = find_slot_under_mouse(mouse_x, mouse_y)
+            local is_same_slot = hotbar == pressed_slot.hotbar and slot_index == pressed_slot.slot_index
+            pressed_slot = nil
+            if (is_same_slot) then
+                fire_slot(hotbar, slot_index)
             end
             return true
         end
     end
-end
-
-function toggle_click_debug_command()
-    click_debug = not click_debug
-    windower.add_to_chat(207, '[XIVCrossbar] Click debug ' .. (click_debug and 'ON' or 'OFF'))
 end
 
 function toggle_click_slots_command()
@@ -1073,11 +1049,7 @@ windower.register_event('addon command', function(command, ...)
     elseif command == 'regenerate' then
         regenerate_resources()
     elseif command == 'click' then
-        if (args[1] == 'debug') then
-            toggle_click_debug_command()
-        else
-            toggle_click_slots_command()
-        end
+        toggle_click_slots_command()
     elseif command == '?' or command == 'help' then
         display_help_menu()
     end
