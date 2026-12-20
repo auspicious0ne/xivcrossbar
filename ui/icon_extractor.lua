@@ -104,31 +104,43 @@ local item_dat_map = {
     [11]={min=0xFFFF, max=0xFFFF, dat_path='174/48', offset=0}, -- Gil
 }
 
+-- Item record layout. Late-2026 game updates grew the main item DATs
+-- (118/106-109) from 0xC00 to 0x1400 bytes per record; the icon still sits
+-- at the same offset inside each record. Older DATs keep the 0xC00 size.
+local OLD_ITEM_RECORD_SIZE = 0xC00
+local NEW_ITEM_RECORD_SIZE = 0x1400
+local ICON_OFFSET_IN_RECORD = 0x2BD
+local ICON_DATA_SIZE = 0x800
+
+-- DAT bytes are bit-rotated; this undoes that for one byte.
+local function decode_byte(encoded_char)
+    local byte_value = byte(encoded_char)
+    return (byte_value % 0x20) * 0x8 + floor(byte_value / 0x20)
+end
+
 -- Each item record starts with the item ID (4 bytes, little endian,
 -- bit-rotated like the rest of the DAT). Read it so we never assume the
 -- records are stored in ID order with no gaps.
-local function decode_byte(c)
-    local i = byte(c)
-    return (i % 0x20) * 0x8 + floor(i / 0x20)
+local function read_item_id_at(icon_file, file_offset)
+    icon_file:seek('set', file_offset)
+    local raw_bytes = icon_file:read(4)
+    if raw_bytes == nil or #raw_bytes < 4 then return nil end
+    return decode_byte(sub(raw_bytes, 1, 1))
+        + decode_byte(sub(raw_bytes, 2, 2)) * 0x100
+        + decode_byte(sub(raw_bytes, 3, 3)) * 0x10000
+        + decode_byte(sub(raw_bytes, 4, 4)) * 0x1000000
 end
--- Record size: 0xC00 in the old item DATs. Late-2026 game updates grew the main item DATs
--- (118/106-109) to 0x1400 per record; the icon still sits at +0x2BD. Detect it per DAT by
--- checking that the second record holds the next item ID.
-local function raw_id_at(icon_file, offset)
-    icon_file:seek('set', offset)
-    local raw = icon_file:read(4)
-    if raw == nil or #raw < 4 then return nil end
-    return decode_byte(sub(raw, 1, 1)) + decode_byte(sub(raw, 2, 2)) * 0x100
-        + decode_byte(sub(raw, 3, 3)) * 0x10000 + decode_byte(sub(raw, 4, 4)) * 0x1000000
-end
+
+-- Detects the record size once per DAT: with the right size, the second
+-- record holds the item ID right after the first record's.
 local function record_size_of(dat_stats, icon_file)
     if dat_stats.record_size == nil then
-        dat_stats.record_size = 0xC00
-        local first = raw_id_at(icon_file, 0)
-        if first ~= nil then
-            for _, size in ipairs({0xC00, 0x1400}) do
-                if raw_id_at(icon_file, size) == first + 1 then
-                    dat_stats.record_size = size
+        dat_stats.record_size = OLD_ITEM_RECORD_SIZE
+        local first_item_id = read_item_id_at(icon_file, 0)
+        if first_item_id ~= nil then
+            for _, candidate_size in ipairs({OLD_ITEM_RECORD_SIZE, NEW_ITEM_RECORD_SIZE}) do
+                if read_item_id_at(icon_file, candidate_size) == first_item_id + 1 then
+                    dat_stats.record_size = candidate_size
                     break
                 end
             end
@@ -136,26 +148,29 @@ local function record_size_of(dat_stats, icon_file)
     end
     return dat_stats.record_size
 end
-local function record_id_at(icon_file, index, record_size)
-    return raw_id_at(icon_file, index * record_size)
+
+local function record_item_id_at(icon_file, record_index, record_size)
+    return read_item_id_at(icon_file, record_index * record_size)
 end
-local function find_record_index(dat_stats, icon_file, id)
+
+-- Returns the record index that holds the given item ID, or nil if the DAT doesn't have it.
+local function find_record_index(dat_stats, icon_file, item_id)
     -- Fast path: the record where the ID should be.
     local record_size = record_size_of(dat_stats, icon_file)
-    local guess = id - (dat_stats.min + dat_stats.offset)
-    if guess >= 0 and record_id_at(icon_file, guess, record_size) == id then
-        return guess
+    local expected_index = item_id - (dat_stats.min + dat_stats.offset)
+    if expected_index >= 0 and record_item_id_at(icon_file, expected_index, record_size) == item_id then
+        return expected_index
     end
-    -- Otherwise build an ID -> record index map for this DAT once.
+    -- Otherwise build an item ID -> record index map for this DAT once.
     if dat_stats.index == nil then
         dat_stats.index = {}
-        local size = icon_file:seek('end')
-        for index = 0, floor(size / record_size) - 1 do
-            local rid = record_id_at(icon_file, index, record_size)
-            if rid ~= nil then dat_stats.index[rid] = index end
+        local file_size = icon_file:seek('end')
+        for record_index = 0, floor(file_size / record_size) - 1 do
+            local record_item_id = record_item_id_at(icon_file, record_index, record_size)
+            if record_item_id ~= nil then dat_stats.index[record_item_id] = record_index end
         end
     end
-    return dat_stats.index[id]
+    return dat_stats.index[item_id]
 end
 
 local item_by_id = function (id, output_path)
@@ -166,11 +181,11 @@ local item_by_id = function (id, output_path)
 
     -- Don't write a wrong icon: if the ID isn't found, write nothing and the
     -- addon falls back to its generic item icon.
-    local index = find_record_index(dat_stats, icon_file, id)
-    if index == nil then return end
-    icon_file:seek('set', index * dat_stats.record_size + 0x2BD)
-    local data = icon_file:read(0x800)
-    if data == nil or #data < 0x800 then return end
+    local record_index = find_record_index(dat_stats, icon_file, id)
+    if record_index == nil then return end
+    icon_file:seek('set', record_index * dat_stats.record_size + ICON_OFFSET_IN_RECORD)
+    local data = icon_file:read(ICON_DATA_SIZE)
+    if data == nil or #data < ICON_DATA_SIZE then return end
 
     local bmp = convert_item_icon_to_bmp(data)
 
